@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>달 태양광 패널 시뮬레이터</title>
+<style>
+:root{
+  --bg:#ffffff; --text-primary:#1f1e1d; --text-secondary:#5e5d59; --surface-0:#f3f2ee;
+  --border-strong:#c9c7bf; --radius:8px;
+  --t:#b4b2a9; --p:#3d3d3a; --s:#5e5d59;
+  color-scheme:light dark;
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#1f1e1d; --text-primary:#f0eee6; --text-secondary:#b4b2a9; --surface-0:#2b2a27;
+    --border-strong:#5e5d59; --t:#5e5d59; --p:#e8e6dc; --s:#b4b2a9;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;padding:16px;background:var(--bg);color:var(--text-primary);
+  font-family:ui-sans-serif,-apple-system,"Segoe UI","Noto Sans KR",sans-serif}
+main{max-width:760px;margin:0 auto}
+h1{font-size:20px;font-weight:600;margin:4px 0}
+.sub{font-size:13px;color:var(--text-secondary);margin:0 0 12px;line-height:1.6}
+.sub code{background:var(--surface-0);padding:1px 5px;border-radius:4px}
+.warn{background:#fbe8e8;color:#8a2b2b;padding:8px 12px;border-radius:var(--radius);font-size:14px;display:none}
+.row{display:flex;align-items:center;gap:12px;margin:8px 0;font-size:14px;color:var(--text-secondary)}
+.row label{min-width:96px}
+.row input[type=range]{flex:1;min-width:0}
+.row output{min-width:64px;text-align:right;color:var(--text-primary)}
+.cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:12px 0}
+.card{background:var(--surface-0);border-radius:var(--radius);padding:10px 12px}
+.card div:first-child{font-size:13px;color:var(--text-secondary)}
+.card div:last-child{font-size:20px;font-weight:500;color:var(--text-primary)}
+.btns{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+.btns button{font-size:13px;padding:6px 10px;border:0.5px solid var(--border-strong);border-radius:var(--radius);
+  background:transparent;color:var(--text-primary);cursor:pointer}
+.lg{display:flex;gap:16px;flex-wrap:wrap;font-size:13px;color:var(--text-secondary);margin:4px 0 8px}
+.lg i{display:inline-block;width:14px;height:3px;vertical-align:middle;margin-right:6px}
+.ts{font-size:12px;fill:var(--s)}
+@media (max-width:560px){.cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+<script src="params.js"></script>
+</head>
+<body>
+<main>
+<h1>달 태양광 패널 시뮬레이터</h1>
+<p class="sub" id="summary"></p>
+<div class="warn" id="warn"></div>
+
+<svg id="sky" width="100%" viewBox="0 0 680 350"></svg>
+<div class="lg">
+  <span><i style="background:#EF9F27"></i>해와 해의 길 (굵은 구간 = 임무 기간)</span>
+  <span><i style="background:#1D9E75"></i>고도</span>
+  <span><i style="background:#7F77DD"></i>방위 (적도 쪽 기준)</span>
+  <span><i style="background:#D85A30"></i>패널이 바라보는 방향</span>
+</div>
+<div class="row"><label for="d">낮이 된 뒤</label><input type="range" id="d" step="0.05"><output id="dv"></output></div>
+<div class="row"><label for="b">패널 경사각</label><input type="range" id="b" min="0" max="90" step="1"><output id="bv"></output></div>
+<div class="row"><label for="g">패널 방위</label><input type="range" id="g" min="-90" max="90" step="1"><output id="gv"></output></div>
+<div class="btns">
+  <button onclick="setP(0,0)">눕힘</button>
+  <button onclick="setP(90,0)">수직, 적도 쪽</button>
+  <button onclick="setP(60,0)">60° 기울임, 적도 쪽</button>
+  <button onclick="aim()">지금 해에 맞춤</button>
+</div>
+<div class="cards">
+  <div class="card"><div>시간각</div><div id="cH"></div></div>
+  <div class="card"><div>태양 고도</div><div id="cE"></div></div>
+  <div class="card"><div>태양 방위</div><div id="cA"></div></div>
+  <div class="card"><div id="cPl">지금 출력</div><div id="cP"></div></div>
+</div>
+<svg id="plot" width="100%" viewBox="0 0 680 170"></svg>
+<div class="cards">
+  <div class="card"><div>임무 기간 최저</div><div id="sMin"></div></div>
+  <div class="card"><div>임무 기간 평균</div><div id="sAvg"></div></div>
+  <div class="card"><div>임무 기간 발전량</div><div id="sE"></div></div>
+  <div class="card"><div>입사 계수 cos θ</div><div id="sC"></div></div>
+</div>
+</main>
+
+<script>
+// ---------------------------------------------------------------------
+// 좌표계: x = 동(east), y = 극 쪽(poleward), z = 천정(up)
+// 시간각 H: 정오 = 0, 오전 < 0. 날짜 변수 day = 일출 후 경과한 지구일.
+// ---------------------------------------------------------------------
+const P0 = window.PARAMS;
+const rad = Math.PI/180;
+const lat = Math.abs(P0.LATITUDE_DEG)*rad, dec = P0.SUN_DECLINATION_DEG*rad;
+const sl=Math.sin(lat), cl=Math.cos(lat), sd=Math.sin(dec), cd=Math.cos(dec);
+const RATE = 360/P0.SYNODIC_MONTH_DAYS;                  // 시간각 변화 [deg/지구일]
+const cosH0 = Math.max(-1, Math.min(1, -Math.tan(lat)*Math.tan(dec)));
+const H0 = Math.acos(cosH0)/rad;                         // 일출 시간각 크기 [deg]
+const DAY_LEN = 2*H0/RATE, NOON = H0/RATE;               // 낮 길이, 정오 [지구일]
+const AREA_M2 = P0.PANEL_WIDTH_CM*P0.PANEL_HEIGHT_CM*1e-4;
+const PMAX = P0.SOLAR_CONSTANT_W_M2*P0.CELL_EFFICIENCY*P0.SYSTEM_DERATE*AREA_M2; // 해를 정면으로 볼 때 [W]
+const D0 = Math.max(0, Math.min(P0.MISSION_START_DAY, DAY_LEN));
+const D1 = Math.max(D0, Math.min(P0.MISSION_END_DAY, DAY_LEN));
+
+// 그림용 상수 (물리와 무관)
+const R=190, cx=340, cy=250, ep=22*rad, ce=Math.cos(ep), se=Math.sin(ep);
+const $ = id => document.getElementById(id);
+
+function pj(v){return [cx-v[0]*R, cy-R*v[2]*ce+R*v[1]*se];}
+function sun(day){
+  const H=(day-NOON)*RATE*rad;
+  return {H, v:[-cd*Math.sin(H), cl*sd-sl*cd*Math.cos(H), sl*sd+cl*cd*Math.cos(H)]};
+}
+function azimuth(v){return Math.atan2(-v[0], -v[1]);}    // 적도 쪽 = 0, 서 = +
+function nrm(b,g){b*=rad;g*=rad;return [-Math.sin(b)*Math.sin(g), -Math.sin(b)*Math.cos(g), Math.cos(b)];}
+function dot(a,b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
+function path(pts,st){return '<path d="M'+pts.map(p=>pj(p).map(n=>n.toFixed(1)).join(' ')).join('L')+'" fill="none" '+st+'/>';}
+function arc(f,a0,a1,n){const o=[];for(let i=0;i<=n;i++)o.push(f(a0+(a1-a0)*i/n));return o;}
+function power(day,b,g){const v=sun(day).v; return v[2]<0?0:PMAX*Math.max(0,dot(nrm(b,g),v));}
+const fmtDay = d => (Math.abs(d-Math.round(d))<0.05 ? Math.round(d) : d.toFixed(1))+'일';
+
+// ---- 초기화 ----
+$('summary').innerHTML =
+  `위도 ${P0.LATITUDE_DEG}°, 태양 적위 ${P0.SUN_DECLINATION_DEG}° · 낮 길이 ${DAY_LEN.toFixed(2)}일 · `+
+  `패널 ${P0.PANEL_WIDTH_CM}×${P0.PANEL_HEIGHT_CM} cm, 효율 ${(P0.CELL_EFFICIENCY*100).toFixed(1)}%`+
+  (P0.SYSTEM_DERATE!==1?`, 손실 계수 ${P0.SYSTEM_DERATE}`:'')+
+  ` · 최대 ${PMAX.toFixed(2)} W<br>값을 바꾸려면 <code>params.js</code>를 고치고 새로고침하세요.`;
+if (DAY_LEN<=0){ $('warn').style.display='block'; $('warn').textContent='이 위도와 적위에서는 해가 뜨지 않습니다 (극야).'; }
+else if (H0>=180){ $('warn').style.display='block'; $('warn').textContent='이 위도와 적위에서는 해가 지지 않습니다 (백야). 그래프는 한 달 전체를 보여 줍니다.'; }
+$('cPl').textContent = `지금 출력 (${P0.PANEL_WIDTH_CM}×${P0.PANEL_HEIGHT_CM} cm)`;
+$('d').max = DAY_LEN.toFixed(2);
+$('d').value = Math.min(P0.DEFAULT_DAY, DAY_LEN);
+$('b').value = P0.DEFAULT_TILT_DEG;
+$('g').value = P0.DEFAULT_AZIMUTH_DEG;
+
+function render(){
+  const day=+$('d').value, b=+$('b').value, g=+$('g').value, s=sun(day), v=s.v;
+  const el=Math.asin(v[2]), A=azimuth(v);
+
+  // ---- 천구 그림 ----
+  let h='<title>천구 위 해의 위치와 패널 방향</title>';
+  const dim='stroke="var(--t)" stroke-width="0.5"';
+  h+=path(arc(a=>[Math.cos(a),Math.sin(a),0],0,2*Math.PI,72),dim);
+  h+=path(arc(a=>[Math.cos(a),0,Math.sin(a)],0,Math.PI,36),dim+' stroke-dasharray="3 3"');
+  h+=path(arc(a=>[0,Math.cos(a),Math.sin(a)],0,Math.PI,36),dim+' stroke-dasharray="3 3"');
+  h+=path(arc(d=>sun(d).v,0,DAY_LEN,60),'stroke="#EF9F27" stroke-width="1" opacity="0.6"');
+  h+=path(arc(d=>sun(d).v,D0,D1,40),'stroke="#EF9F27" stroke-width="3" stroke-linecap="round"');
+  for(let d=0;d<=DAY_LEN;d++){const p=pj(sun(d).v);h+='<circle cx="'+p[0].toFixed(1)+'" cy="'+p[1].toFixed(1)+'" r="2" fill="#BA7517"/>';}
+  [[D0,fmtDay(D0)],[NOON,'정오'],[D1,fmtDay(D1)]].forEach(t=>{const p=pj(sun(t[0]).v);h+='<text class="ts" x="'+p[0].toFixed(1)+'" y="'+(p[1]-10).toFixed(1)+'" text-anchor="middle">'+t[1]+'</text>';});
+  const gp=[v[0],v[1],0],gl=Math.hypot(v[0],v[1])||1,hx=v[0]/gl,hy=v[1]/gl;
+  h+=path([[0,0,0],[0,-1,0]],'stroke="#7F77DD" stroke-width="0.5" stroke-dasharray="3 3"');
+  h+=path([[0,0,0],gp],'stroke="#7F77DD" stroke-width="1"');
+  h+=path([gp,v],'stroke="#1D9E75" stroke-width="1" stroke-dasharray="3 3"');
+  h+=path([[0,0,0],v],'stroke="#EF9F27" stroke-width="1"');
+  h+=path(arc(a=>[-Math.sin(a)*0.3,-Math.cos(a)*0.3,0],0,A,16),'stroke="#7F77DD" stroke-width="2"');
+  h+=path(arc(a=>[Math.cos(a)*hx*0.4,Math.cos(a)*hy*0.4,Math.sin(a)*0.4],0,el,12),'stroke="#1D9E75" stroke-width="2"');
+
+  // 패널 (가로·세로 비율 반영)
+  const br=b*rad,gr=g*rad,n=nrm(b,g),u=[Math.cos(gr),-Math.sin(gr),0],w=[Math.sin(gr)*Math.cos(br),Math.cos(gr)*Math.cos(br),Math.sin(br)];
+  const m=Math.max(P0.PANEL_WIDTH_CM,P0.PANEL_HEIGHT_CM), hw=0.2*P0.PANEL_WIDTH_CM/m, ph=0.38*P0.PANEL_HEIGHT_CM/m;
+  const q=(a,c)=>[u[0]*a+w[0]*c,u[1]*a+w[1]*c,u[2]*a+w[2]*c];
+  const quad=[q(-hw,0),q(hw,0),q(hw,ph),q(-hw,ph)].map(p=>pj(p).map(x=>x.toFixed(1)).join(',')).join(' ');
+  h+='<polygon points="'+quad+'" fill="#888780" fill-opacity="0.45" stroke="var(--p)" stroke-width="1"/>';
+  const c0=q(0,ph/2),c1=[c0[0]+n[0]*0.38,c0[1]+n[1]*0.38,c0[2]+n[2]*0.38];
+  h+=path([c0,c1],'stroke="#D85A30" stroke-width="2" stroke-linecap="round"');
+  const pe=pj(c1);h+='<circle cx="'+pe[0].toFixed(1)+'" cy="'+pe[1].toFixed(1)+'" r="3" fill="#D85A30"/>';
+  const sp=pj(v);h+='<circle cx="'+sp[0].toFixed(1)+'" cy="'+sp[1].toFixed(1)+'" r="9" fill="#EF9F27"/>';
+  h+='<text class="ts" x="'+(cx-R-12)+'" y="'+(cy+4)+'" text-anchor="end">동</text><text class="ts" x="'+(cx+R+12)+'" y="'+(cy+4)+'">서</text>';
+  h+='<text class="ts" x="'+cx+'" y="'+(cy+R*se+18)+'" text-anchor="middle">극 쪽</text><text class="ts" x="'+(cx+70)+'" y="'+(cy-R*se-4)+'">적도 쪽</text>';
+  h+='<text class="ts" x="'+cx+'" y="'+(cy-R*ce-8)+'" text-anchor="middle">천정</text>';
+  $('sky').innerHTML=h;
+
+  // ---- 숫자 카드 ----
+  const c=v[2]<0?0:Math.max(0,dot(n,v)), P=PMAX*c;
+  $('dv').textContent=day.toFixed(1)+'일';
+  $('bv').textContent=b+'°';
+  $('gv').textContent=(g===0?'적도 쪽':(g<0?'동 ':'서 ')+Math.abs(g)+'°');
+  $('cH').textContent=(s.H/rad).toFixed(0)+'°';
+  $('cE').textContent=(el/rad).toFixed(1)+'°';
+  const Ad=A/rad;$('cA').textContent=(Math.abs(Ad)<0.5?'0°':(Ad<0?'동 ':'서 ')+Math.abs(Ad).toFixed(0)+'°');
+  $('cP').textContent=P.toFixed(2)+' W';
+  $('sC').textContent=c.toFixed(2);
+
+  // ---- 출력 그래프 ----
+  const X=d=>50+d/DAY_LEN*590, Y=p=>140-p/PMAX*115;
+  let pl='<title>날짜별 패널 출력</title>';
+  pl+='<rect x="'+X(D0)+'" y="20" width="'+(X(D1)-X(D0))+'" height="120" fill="#EF9F27" fill-opacity="0.12"/>';
+  pl+='<line x1="50" y1="140" x2="640" y2="140" stroke="var(--t)" stroke-width="0.5"/><line x1="50" y1="25" x2="640" y2="25" stroke="var(--t)" stroke-width="0.5" stroke-dasharray="3 3"/>';
+  pl+='<text class="ts" x="44" y="29" text-anchor="end">'+PMAX.toFixed(1)+' W</text><text class="ts" x="44" y="144" text-anchor="end">0</text>';
+  [[0,'일출'],[D0,fmtDay(D0)],[NOON,'정오'],[D1,fmtDay(D1)],[DAY_LEN,'일몰']].forEach(t=>{pl+='<text class="ts" x="'+X(t[0]).toFixed(0)+'" y="160" text-anchor="middle">'+t[1]+'</text>';});
+  const pts=[];
+  for(let i=0;i<=147;i++){const d=i*DAY_LEN/147;pts.push(X(d).toFixed(1)+' '+Y(power(d,b,g)).toFixed(1));}
+  let mn=Infinity,sm=0;const N=100;
+  for(let i=0;i<=N;i++){const p=power(D0+(D1-D0)*i/N,b,g);mn=Math.min(mn,p);sm+=p;}
+  const avg=sm/(N+1), energyWh=avg*(D1-D0)*24;
+  pl+='<path d="M'+pts.join('L')+'" fill="none" stroke="#BA7517" stroke-width="2"/>';
+  pl+='<line x1="'+X(day).toFixed(1)+'" y1="20" x2="'+X(day).toFixed(1)+'" y2="140" stroke="var(--p)" stroke-width="1"/><circle cx="'+X(day).toFixed(1)+'" cy="'+Y(P).toFixed(1)+'" r="4" fill="#EF9F27" stroke="var(--p)" stroke-width="1"/>';
+  $('plot').innerHTML=pl;
+  $('sMin').textContent=mn.toFixed(2)+' W';
+  $('sAvg').textContent=avg.toFixed(2)+' W';
+  $('sE').textContent=energyWh.toFixed(0)+' Wh';
+}
+function setP(b,g){$('b').value=b;$('g').value=g;render();}
+function aim(){
+  const v=sun(+$('d').value).v, el=Math.asin(v[2])/rad, A=azimuth(v)/rad;
+  setP(Math.max(0,Math.min(90,Math.round(90-el))), Math.max(-90,Math.min(90,Math.round(A))));
+}
+['d','b','g'].forEach(id=>$(id).addEventListener('input',render));
+render();
+</script>
+</body>
+</html>
